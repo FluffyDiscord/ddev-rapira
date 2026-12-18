@@ -2,6 +2,7 @@
 header('Content-Type: text/plain');
 
 echo 'sapi=', PHP_SAPI, "\n";
+echo 'zts=', PHP_ZTS ? 'yes' : 'no', "\n";
 
 foreach (['memory_limit', 'max_execution_time', 'upload_max_filesize', 'post_max_size', 'variables_order', 'sendmail_path'] as $directive) {
     echo 'ini:', $directive, '=', ini_get($directive), "\n";

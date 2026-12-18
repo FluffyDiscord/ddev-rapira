@@ -24,7 +24,7 @@ mode = "classic"
 entrypoint = "public/index.php"
 # Rapira's own default is the CPU count. One worker keeps a machine running several
 # DDEV projects predictable; raise it if your requests block on each other.
-processes = 1
+workers = 1
 
 [log]
 level = "info"

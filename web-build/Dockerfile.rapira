@@ -1,24 +1,26 @@
 #ddev-generated
 # Installs the Rapira application server into the DDEV web image.
 #
-# Rapira embeds libphp rather than shipping a self-contained binary, so the release
-# binary is paired with the image's own PHP: sury's embed SAPI package supplies
-# libphp.so, and the embed SAPI's php.ini and conf.d are pointed at php-fpm's, so
-# Rapira runs the same PHP configuration and extension set as `ddev php`.
+# Rapira embeds libphp rather than shipping a self-contained binary, and from v0.11 only a
+# thread-safe (ZTS) one. sury's PHP is not thread-safe, so rapira-build-php compiles the
+# image's PHP version with the same extensions as ZTS into /opt/rapira-php, reading
+# php-fpm's php.ini and conf.d. Rapira then runs the same PHP configuration and extension
+# set as `ddev php`. The first build takes several minutes; Docker caches it afterwards.
 #
 # DDEV's generated header already declares ARG DDEV_PHP_VERSION; re-declaring it here
 # would shadow it to empty.
 #
-# A release tag (e.g. v0.9.2) names its assets after the tag itself. `nightly` is a
-# moving tag whose asset names carry the build's commit hash, so for it the current
-# names are read from the release's SHA256SUMS asset listed by the GitHub API.
+# `nightly` is a moving tag whose asset names carry the build's commit hash, so the
+# current names are read from the release's SHA256SUMS asset listed by the GitHub API.
+# A stable tag (e.g. v0.11.0) names its assets after the tag itself.
 
-ARG RAPIRA_VERSION=v0.9.2
+ARG RAPIRA_VERSION=v0.11.0
 
 COPY rapira-daemon.sh /usr/local/bin/rapira-daemon
+COPY rapira-build-php.sh /usr/local/bin/rapira-build-php
 
 RUN set -eux -o pipefail; \
-    chmod +x /usr/local/bin/rapira-daemon; \
+    chmod +x /usr/local/bin/rapira-daemon /usr/local/bin/rapira-build-php; \
     export DEBIAN_FRONTEND=noninteractive; \
     case "$(dpkg --print-architecture)" in \
         amd64) architecture=x86_64 ;; \
@@ -38,13 +40,14 @@ RUN set -eux -o pipefail; \
     tar -xzf "/tmp/${release}.tar.gz" -C /usr/local/bin --strip-components=2 "${release}/bin/rapira"; \
     rm -f "/tmp/${release}.tar.gz" /tmp/rapira-checksums; \
     apt-get update -qq; \
-    apt-get install -y --no-install-recommends \
+    php_packages="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "php${DDEV_PHP_VERSION}-*" | awk '$1 == "ii" { print $2 }')"; \
+    apt-get install -y --no-install-recommends --only-upgrade \
         -o Dpkg::Options::=--force-confold \
         -o Dpkg::Options::=--force-confdef \
-        "libphp${DDEV_PHP_VERSION}-embed"; \
-    rm -rf /var/lib/apt/lists/*; \
-    mkdir -p /usr/local/lib/rapira; \
-    ln -sf "/usr/lib/libphp${DDEV_PHP_VERSION}.so" /usr/local/lib/rapira/libphp.so; \
+        ${php_packages}; \
+    rapira-build-php "${DDEV_PHP_VERSION}"; \
+    mkdir -p /usr/local/lib/rapira "/etc/php/${DDEV_PHP_VERSION}/embed"; \
+    ln -sf /opt/rapira-php/lib/libphp.so /usr/local/lib/rapira/libphp.so; \
     rm -f "/etc/php/${DDEV_PHP_VERSION}/embed/php.ini"; \
     ln -s "/etc/php/${DDEV_PHP_VERSION}/fpm/php.ini" "/etc/php/${DDEV_PHP_VERSION}/embed/php.ini"; \
     rm -rf "/etc/php/${DDEV_PHP_VERSION}/embed/conf.d"; \
@@ -54,5 +57,7 @@ RUN set -eux -o pipefail; \
         /usr/local/bin/disable_xdebug \
         /usr/local/bin/enable_xhprof \
         /usr/local/bin/disable_xhprof; \
+    test -z "$(/opt/rapira-php/bin/php -d display_startup_errors=1 -m 2>&1 >/dev/null)"; \
+    /opt/rapira-php/bin/php -r 'exit(PHP_ZTS ? 0 : 1);'; \
     rapira --version; \
-    dpkg-query -W -f='${Version}\n' "libphp${DDEV_PHP_VERSION}-embed"
+    "php${DDEV_PHP_VERSION}" -v | head -n 1

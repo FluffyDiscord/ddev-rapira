@@ -71,7 +71,7 @@ installIntoBareProject() {
 @test "TC-002: every installed file is ddev-owned except the nginx override" {
   set -eu -o pipefail
 
-  for file in config.rapira.yaml web-build/Dockerfile.rapira web-build/rapira-daemon.sh commands/web/rapira-restart; do
+  for file in config.rapira.yaml web-build/Dockerfile.rapira web-build/rapira-daemon.sh web-build/rapira-build-php.sh commands/web/rapira-restart; do
     run grep -q '#ddev-generated' "${DIR}/${file}"
     assert_success
   done
@@ -109,19 +109,40 @@ installIntoBareProject() {
 }
 
 # bats test_tags=static
-@test "TC-005: the Dockerfile keeps its load-bearing steps" {
+@test "TC-005: the Dockerfile and the PHP build script keep their load-bearing steps" {
   set -eu -o pipefail
 
-  run grep -q 'set -eux -o pipefail' "${DIR}/web-build/Dockerfile.rapira"
+  local dockerfile="${DIR}/web-build/Dockerfile.rapira"
+  local buildScript="${DIR}/web-build/rapira-build-php.sh"
+
+  run grep -q 'RUN set -eux -o pipefail' "${dockerfile}"
   assert_success
-  run grep -q 'sha256sum --ignore-missing -c' "${DIR}/web-build/Dockerfile.rapira"
+  run grep -qx 'set -eux -o pipefail' "${buildScript}"
   assert_success
-  run grep -q 'embed/php.ini' "${DIR}/web-build/Dockerfile.rapira"
+  run grep -qx 'COPY rapira-build-php.sh /usr/local/bin/rapira-build-php' "${dockerfile}"
   assert_success
-  run grep -q 'embed/conf.d' "${DIR}/web-build/Dockerfile.rapira"
+  run grep -q 'sha256sum --ignore-missing -c' "${dockerfile}"
   assert_success
+
+  # The thread-safe build reads embed/, which must resolve to php-fpm's ini tree.
+  run grep -qE 'ln -s "/etc/php/\$\{DDEV_PHP_VERSION\}/fpm/php\.ini" "/etc/php/\$\{DDEV_PHP_VERSION\}/embed/php\.ini"' "${dockerfile}"
+  assert_success
+  run grep -qE 'ln -s "/etc/php/\$\{DDEV_PHP_VERSION\}/fpm/conf\.d" "/etc/php/\$\{DDEV_PHP_VERSION\}/embed/conf\.d"' "${dockerfile}"
+  assert_success
+  run grep -qF -- '--with-config-file-path="/etc/php/${minor}/embed"' "${buildScript}"
+  assert_success
+  run grep -qF -- '--with-config-file-scan-dir="/etc/php/${minor}/embed/conf.d"' "${buildScript}"
+  assert_success
+
+  run grep -qF -- '--enable-zts' "${buildScript}"
+  assert_success
+  run grep -qF 'ln -sf /opt/rapira-php/lib/libphp.so /usr/local/lib/rapira/libphp.so' "${dockerfile}"
+  assert_success
+  run grep -qF 'PHP_ZTS' "${dockerfile}"
+  assert_success
+
   for script in enable_xdebug disable_xdebug enable_xhprof disable_xhprof; do
-    run grep -q "/usr/local/bin/${script}" "${DIR}/web-build/Dockerfile.rapira"
+    run grep -q "/usr/local/bin/${script}" "${dockerfile}"
     assert_success
   done
 }
@@ -133,7 +154,7 @@ installIntoBareProject() {
   if ! command -v shellcheck >/dev/null; then
     skip "shellcheck is not installed"
   fi
-  run shellcheck "${DIR}/commands/web/rapira-restart" "${DIR}/web-build/rapira-daemon.sh"
+  run shellcheck "${DIR}/commands/web/rapira-restart" "${DIR}/web-build/rapira-daemon.sh" "${DIR}/web-build/rapira-build-php.sh"
   assert_success
 }
 
@@ -180,9 +201,9 @@ installIntoBareProject() {
   run ddev exec grep -q 'proxy_pass http://rapira_backend' /etc/nginx/sites-enabled/nginx-site.conf
   assert_success
 
-  # AC-10. Rapira names its pool children `rapira-worker` and the master `rapira`, so this
-  # counts the pool alone. Unpinned, the fallback would fork one worker per CPU.
-  run ddev exec "pgrep -x -c rapira-worker"
+  # AC-10. Rapira runs its pool as threads named `rapira-http-<n>` inside the one `rapira`
+  # process, so this counts the pool alone. Unpinned, the fallback would run one per CPU.
+  run ddev exec "cat /proc/\$(pgrep -x rapira)/task/*/comm | grep -c '^rapira-http-'"
   assert_output "1"
 }
 
@@ -195,9 +216,10 @@ installIntoBareProject() {
   run curl -sf "https://${PROJNAME}.ddev.site/"
   assert_success
   assert_output --partial "sapi=rapira"
+  assert_output --partial "zts=yes"
   local served="${output}"
 
-  # The ini values must be php-fpm's, not the embed package's stock production ini.
+  # The ini values must be php-fpm's, not PHP's built-in defaults.
   # The reference is fpm's php.ini read at test time, so a ddev default change is not a
   # failure. Not `ddev php -r ini_get(...)`: that is the CLI ini, which differs by design.
   for directive in memory_limit max_execution_time upload_max_filesize post_max_size variables_order sendmail_path; do
@@ -211,7 +233,7 @@ installIntoBareProject() {
     assert_output --partial "ext:${extension}=yes"
   done
 
-  # ddev ships both profilers disabled; the embed SAPI must agree.
+  # ddev ships both profilers disabled; Rapira's thread-safe PHP must agree.
   assert_output --partial "ext:xdebug=no"
   assert_output --partial "ext:xhprof=no"
 
@@ -319,7 +341,7 @@ listen = "0.0.0.0:8000"
 [http.pool]
 mode = "classic"
 entrypoint = "web/index.php"
-processes = 2
+workers = 2
 TOML
 
   run ddev start -y
@@ -335,7 +357,7 @@ TOML
   assert_success
   assert_output --partial "sapi=rapira"
 
-  run ddev exec "pgrep -x -c rapira-worker"
+  run ddev exec "cat /proc/\$(pgrep -x rapira)/task/*/comm | grep -c '^rapira-http-'"
   assert_output "2"
 }
 

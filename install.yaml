@@ -5,6 +5,7 @@ project_files:
   - nginx_full/nginx-site.conf
   - web-build/Dockerfile.rapira
   - web-build/rapira-daemon.sh
+  - web-build/rapira-build-php.sh
   - commands/web/rapira-restart
 
 ddev_version_constraint: '>= v1.24.10'

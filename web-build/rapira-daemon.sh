@@ -22,7 +22,7 @@ listen = "127.0.0.1:8000"
 [http.pool]
 mode = "classic"
 entrypoint = "/var/www/html/${DDEV_DOCROOT:-}/index.php"
-processes = 1
+workers = 1
 TOML
 fi
 
